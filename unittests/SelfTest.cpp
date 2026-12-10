@@ -124,6 +124,19 @@ static uint64_t reference(Op O, uint64_t A, uint64_t B, int64_t Imm) {
     return R;
   }
   case Op::REV8_RV64: return V(X.byteSwap());
+  case Op::PACK:  return V(Y.trunc(32).zext(64).shl(32) | XU);
+  case Op::PACKH: return Z(Y.trunc(8).zext(16).shl(8) | X.trunc(8).zext(16));
+  case Op::PACKW: return S(Y.trunc(16).zext(32).shl(16) | X.trunc(16).zext(32));
+  case Op::BREV8: {
+    APInt R(64, 0);
+    for (unsigned Byte = 0; Byte < 8; ++Byte)
+      R.insertBits(X.extractBits(8, Byte * 8).reverseBits(), Byte * 8);
+    return V(R);
+  }
+  // The full 128-bit carry-less product, sliced three ways.
+  case Op::CLMUL:  return V(APIntOps::clmul(X.zext(128), Y.zext(128)).trunc(64));
+  case Op::CLMULH: return V(APIntOps::clmul(X.zext(128), Y.zext(128)).lshr(64).trunc(64));
+  case Op::CLMULR: return V(APIntOps::clmul(X.zext(128), Y.zext(128)).lshr(63).trunc(64));
   case Op::BCLR:  X.clearBit(SB); return V(X);
   case Op::BEXT:  return X[SB];
   case Op::BINV:  X.flipBit(SB); return V(X);
@@ -272,6 +285,31 @@ static void testSynthesis() {
   const Expr *RHS = Synth.synthesize(Redundant, 2, 1, F_I, Avail);
   CHECK(RHS && RHS->isInput() && RHS->getInputIndex() == 2);
   CHECK(Synth.synthesize(Redundant, 2, 1, F_I) == nullptr);
+
+  // A register with known upper bits: %0 is hidden, and the register is the
+  // available value zext8(%0). Masking it again is redundant. A replacement
+  // can read the register (%1) but never the hidden input itself.
+  const Expr *Byte = Inst(Op::ANDI, {A}, 255);
+  const Expr *Known[] = {Byte};
+  const bool Hidden[] = {true};
+  RHS = Synth.synthesize(Inst(Op::ANDI, {Byte}, 255), 1, 1, F_I, Known, Hidden);
+  CHECK(RHS && RHS->isInput() && RHS->getInputIndex() == 1);
+  // sext.b of a zero-extended byte is not free, and x itself is off limits.
+  RHS = Synth.synthesize(Inst(Op::SEXT_B, {Byte}), 1, 2, All, Known, Hidden);
+  CHECK(RHS && toString(RHS) == "(SEXT_B %1)");
+  // (x & 255) >> 8 is zero whatever x is.
+  RHS = Synth.synthesize(Inst(Op::SRLI, {Byte}, 8), 1, 1, F_I, Known, Hidden);
+  CHECK(RHS && RHS->isZero());
+
+  // Extensions that share instructions: Zbkb alone provides the rotates and
+  // pack, but not zext.h, which is then a packw with x0.
+  const Expr *ZextH2 = Inst(Op::SRLI, {Inst(Op::SLLI, {A}, 48)}, 48);
+  RHS = Synth.synthesize(ZextH2, 1, 2, F_Zbkb);
+  CHECK(RHS && toString(RHS) == "(PACKW %0 0)");
+  const Expr *Rot = Inst(Op::OR, {Inst(Op::SLLI, {A}, 13), Inst(Op::SRLI, {A}, 51)});
+  RHS = Synth.synthesize(Rot, 1, 3, F_Zbkb);
+  CHECK(RHS && toString(RHS) == "(RORI %0 51)");
+  CHECK(Synth.synthesize(Rot, 1, 3, F_Zba | F_Zbs) == nullptr);
 }
 
 int main() {

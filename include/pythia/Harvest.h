@@ -23,12 +23,20 @@ struct Candidate {
   /// The value Root defines, over inputs %0..%n-1 with n = NumLHSInputs.
   const Expr *LHS = nullptr;
   unsigned NumLHSInputs = 0;
-  /// Values inside the slice that stay alive whatever happens to Root, each
-  /// as an expression over the LHS inputs. A replacement may use them for
-  /// free; it sees Available[j] as input %(NumLHSInputs + j).
+  /// Hidden[i] is set if input %i is not a register a replacement can read.
+  /// That is how a register with known upper bits is described: a load of a
+  /// byte is zext8(%i) for an unconstrained %i that exists only in the
+  /// expression, and the loaded register itself is one of the Available
+  /// values.
+  llvm::SmallVector<bool, 8> Hidden;
+  /// Values a replacement may read for free, each as an expression over the
+  /// LHS inputs; it sees Available[j] as input %(NumLHSInputs + j). First
+  /// come the NumKnown registers with known upper bits, then values inside
+  /// the slice that stay alive whatever happens to Root.
   llvm::SmallVector<const Expr *, 4> Available;
+  unsigned NumKnown = 0;
   /// The virtual register behind each input, LHS inputs first, then the
-  /// available values.
+  /// available values. For a hidden input this is the register it describes.
   llvm::SmallVector<llvm::Register, 8> Inputs;
   /// The instructions in Root's block that become dead once Root's result is
   /// computed some other way: Root itself and everything that only feeds it.
@@ -50,8 +58,7 @@ struct HarvestOptions {
 class Harvester {
 public:
   Harvester(llvm::MachineFunction &MF, const TargetInfo &TI, ExprContext &Ctx,
-            const HarvestOptions &Opts)
-      : MF(MF), TI(TI), Ctx(Ctx), Opts(Opts) {}
+            const HarvestOptions &Opts);
 
   /// The instruction of Ops.def that \p MI is, if Pythia can model it: a
   /// supported opcode whose operands are GPR virtual registers, x0 or plain
@@ -70,14 +77,24 @@ public:
   /// from the nearest earlier instruction that mentions R.
   bool isCheapToRead(llvm::Register R, const llvm::MachineInstr &Root) const;
 
+  /// What is known about the upper bits of the register \p Def defines,
+  /// when Def is not an instruction Pythia models: a narrow load, a float
+  /// comparison or conversion, an incoming argument or a call result whose
+  /// IR type is narrower than 64 bits and marked signext or zeroext.
+  std::optional<Extension> knownExtension(const llvm::MachineInstr &Def) const;
+
 private:
   struct State;
   const Expr *build(llvm::Register R, unsigned Depth, State &S);
+  const Expr *extend(const Expr *In, Extension E);
+  void findArgumentExtensions();
 
   llvm::MachineFunction &MF;
   const TargetInfo &TI;
   ExprContext &Ctx;
   HarvestOptions Opts;
+  /// What the IR signature says about the argument arriving in a0..a7.
+  std::optional<Extension> ArgExt[TargetInfo::NumArgRegs];
 };
 
 } // namespace pythia

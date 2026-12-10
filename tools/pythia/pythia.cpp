@@ -64,6 +64,11 @@ static cl::opt<bool>
                  cl::cat(PythiaCat));
 static cl::opt<bool> Summary("summary", cl::desc("Print statistics to stderr"),
                              cl::cat(PythiaCat));
+static cl::opt<bool>
+    LeafStats("leaf-stats",
+              cl::desc("With --summary, also count the instructions that "
+                       "slices stop at"),
+              cl::cat(PythiaCat));
 static cl::opt<std::string>
     EvalFile("eval",
              cl::desc("Do not optimize. Instead interpret each function on the "
@@ -108,7 +113,7 @@ static void evalFunction(MachineFunction &MF, const pythia::TargetInfo &TI,
     return Unsupported("returned value is not modelled");
 
   SmallVector<unsigned, 8> ArgOf;
-  for (Register In : C.Inputs) {
+  for (Register In : ArrayRef<Register>(C.Inputs).take_front(C.NumLHSInputs)) {
     MachineInstr *D = MRI.getVRegDef(In);
     unsigned Arg = pythia::TargetInfo::NumArgRegs;
     if (D && D->isCopy())
@@ -187,6 +192,7 @@ int main(int argc, char **argv) {
   Opts.Rewrite = !DryRun;
   if (ShowRewrites)
     Opts.Log = &errs();
+  Opts.CountLeaves = LeafStats;
 
   std::vector<std::vector<uint64_t>> EvalVectors;
   if (!EvalFile.empty()) {

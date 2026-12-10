@@ -47,10 +47,9 @@ body: |
     PseudoRET implicit $x10
 ...
 ---
-# A load is an input like any other; Pythia does not know LBU zero-extends, so
-# the mask stays.
+# A 64-bit load says nothing about its result, so the mask stays.
 # CHECK-LABEL: name: through_load
-# CHECK:      %1:gpr = LBU %0, 0
+# CHECK:      %1:gpr = LD %0, 0
 # CHECK-NEXT: %2:gpr = ANDI %1, 255
 # LOG-NOT: through_load
 name: through_load
@@ -59,7 +58,7 @@ body: |
   bb.0:
     liveins: $x10
     %0:gpr = COPY $x10
-    %1:gpr = LBU %0, 0 :: (load (s8) from %ir.p)
+    %1:gpr = LD %0, 0 :: (load (s64) from %ir.p)
     %2:gpr = ANDI %1, 255
     $x10 = COPY %2
     PseudoRET implicit $x10

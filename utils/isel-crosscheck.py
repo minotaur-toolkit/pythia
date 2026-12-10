@@ -27,7 +27,7 @@ import sys
 import tempfile
 
 MASK = (1 << 64) - 1
-FEATURES = "+m,+zba,+zbb,+zbs,+zicond"
+FEATURES = "+m,+zba,+zbb,+zbs,+zicond,+zbkb,+zbc"
 
 W = "%x = trunc i64 %a to i32\n  %y = trunc i64 %b to i32\n  "
 SH = "%s = and i64 %b, 63\n  "
@@ -36,6 +36,12 @@ BIT = SH + "%m = shl i64 1, %s\n  "
 WIDE = lambda xa, xb: (
     f"%x = {xa} i64 %a to i128\n  %y = {xb} i64 %b to i128\n  %p = mul i128 %x, %y\n  "
     "%h = lshr i128 %p, 64\n  %r = trunc i128 %h to i64"
+)
+
+CLWIDE = lambda sh: (
+    "%x = zext i64 %a to i128\n  %y = zext i64 %b to i128\n  "
+    "%p = call i128 @llvm.clmul.i128(i128 %x, i128 %y)\n  "
+    f"%h = lshr i128 %p, {sh}\n  %r = trunc i128 %h to i64"
 )
 
 # name -> body of `define i64 @name(i64 %a, i64 %b)`, ending in a value %r.
@@ -128,6 +134,13 @@ CASES = {
     "bexti": "%t = lshr i64 %a, 40\n  %r = and i64 %t, 1",
     "binvi": "%r = xor i64 %a, 1099511627776",
     "bseti": "%r = or i64 %a, 1099511627776",
+    "pack": "%lo = and i64 %a, 4294967295\n  %hi = shl i64 %b, 32\n  %r = or i64 %hi, %lo",
+    "packh": "%lo = and i64 %a, 255\n  %t = shl i64 %b, 8\n  %hi = and i64 %t, 65280\n  %r = or i64 %hi, %lo",
+    "packw": W + "%lo = and i32 %x, 65535\n  %hi = shl i32 %y, 16\n  %z = or i32 %hi, %lo\n  %r = sext i32 %z to i64",
+    "brev8": "%s = call i64 @llvm.bswap.i64(i64 %a)\n  %r = call i64 @llvm.bitreverse.i64(i64 %s)",
+    "clmul": "%r = call i64 @llvm.clmul.i64(i64 %a, i64 %b)",
+    "clmulh": CLWIDE(64),
+    "clmulr": CLWIDE(63),
     "czero_eqz": "%c = icmp ne i64 %b, 0\n  %r = select i1 %c, i64 %a, i64 0",
     "czero_nez": "%c = icmp eq i64 %b, 0\n  %r = select i1 %c, i64 %a, i64 0",
 }
@@ -148,6 +161,9 @@ declare i32 @llvm.cttz.i32(i32, i1)
 declare i64 @llvm.ctpop.i64(i64)
 declare i32 @llvm.ctpop.i32(i32)
 declare i64 @llvm.bswap.i64(i64)
+declare i64 @llvm.bitreverse.i64(i64)
+declare i64 @llvm.clmul.i64(i64, i64)
+declare i128 @llvm.clmul.i128(i128, i128)
 """
 
 

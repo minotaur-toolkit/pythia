@@ -25,6 +25,9 @@ unsigned pythia::rewrite(const Candidate &C, const Expr *RHS,
 
   auto Leaf = [&](const Expr *E) -> Register {
     if (E->isInput()) {
+      assert((E->getInputIndex() >= C.NumLHSInputs ||
+              !C.Hidden[E->getInputIndex()]) &&
+             "a hidden input is not a register");
       // The input gains a use here, so an earlier use is no longer its last.
       Register R = C.Inputs[E->getInputIndex()];
       MRI.clearKillFlags(R);
@@ -102,8 +105,18 @@ bool Superoptimizer::runOnFunction(MachineFunction &MF) {
     if (!H.harvest(*Root, C))
       continue;
     ++S.Roots;
+    if (Opts.CountLeaves)
+      for (unsigned I = 0; I < C.NumLHSInputs; ++I) {
+        const MachineInstr *Def = MRI.getVRegDef(C.Inputs[I]);
+        std::string Name = MF.getSubtarget().getInstrInfo()->getName(Def->getOpcode()).str();
+        if (Def->isCopy())
+          Name += Def->getOperand(1).getReg().isPhysical() ? " (physical register)" : " (other)";
+        if (C.Hidden[I])
+          Name += ", upper bits known";
+        ++S.Leaves[Name];
+      }
     const Expr *RHS = Synth.synthesize(C.LHS, C.NumLHSInputs, C.Cost, Features,
-                                       C.Available);
+                                       C.Available, C.Hidden);
     if (!RHS)
       continue;
 
@@ -169,6 +182,8 @@ void Superoptimizer::printStats(raw_ostream &OS) const {
     OS << ", " << S.InstsRemoved << " instructions removed, " << S.InstsAdded
        << " added";
   OS << '\n';
+  for (const auto &[Name, Count] : S.Leaves)
+    OS << "pythia: leaf " << Count << ' ' << Name << '\n';
   OS << "pythia: solver: " << V.getNumQueries() << " queries, "
      << format("%.2f", V.getSeconds()) << " s, " << SS.Refuted << " refuted, "
      << SS.Unknown << " gave up\n";

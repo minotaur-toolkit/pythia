@@ -42,18 +42,30 @@ enum FeatureBits : unsigned {
   F_Zbb = 1u << 2,
   F_Zbs = 1u << 3,
   F_Zicond = 1u << 4,
+  F_Zbkb = 1u << 5,
+  F_Zbc = 1u << 6,
+  F_Zbkc = 1u << 7,
+  // Instructions that more than one extension provides.
+  F_Zbb_Zbkb = F_Zbb | F_Zbkb,
+  F_Zbc_Zbkc = F_Zbc | F_Zbkc,
 };
 
 struct OpInfo {
   const char *Name;
   uint8_t NumRegs;
   ImmKind Imm;
-  unsigned Feature; // FeatureBits required, or F_I
+  unsigned Feature; // FeatureBits, any one of which provides it; or F_I
   uint8_t Cost;
   bool Commutative;
 };
 
 const OpInfo &getOpInfo(Op O);
+
+/// Can \p O be used on a subtarget with \p Features?
+inline bool isAvailable(Op O, unsigned Features) {
+  unsigned F = getOpInfo(O).Feature;
+  return F == F_I || (F & Features) != 0;
+}
 
 /// Inclusive range of legal values for an immediate kind.
 int64_t immMin(ImmKind K);
@@ -141,6 +153,36 @@ struct ConcreteDomain {
     for (unsigned I = 0; I < 64; I += 8)
       if ((A >> I) & 0xff)
         R |= 0xffULL << I;
+    return R;
+  }
+  /// Reverse the bits within each byte.
+  BV brev8(BV A) {
+    uint64_t R = 0;
+    for (unsigned I = 0; I < 64; ++I)
+      if ((A >> I) & 1)
+        R |= 1ULL << ((I & ~7u) | (7 - (I & 7)));
+    return R;
+  }
+  /// Carry-less product of A and B: bits 63..0, 127..64 and 126..63.
+  BV clmul(BV A, BV B) {
+    uint64_t R = 0;
+    for (unsigned I = 0; I < 64; ++I)
+      if ((B >> I) & 1)
+        R ^= A << I;
+    return R;
+  }
+  BV clmulh(BV A, BV B) {
+    uint64_t R = 0;
+    for (unsigned I = 1; I < 64; ++I)
+      if ((B >> I) & 1)
+        R ^= A >> (64 - I);
+    return R;
+  }
+  BV clmulr(BV A, BV B) {
+    uint64_t R = 0;
+    for (unsigned I = 0; I < 64; ++I)
+      if ((B >> I) & 1)
+        R ^= A >> (63 - I);
     return R;
   }
   Bool eq(BV A, BV B) { return A == B; }
@@ -279,6 +321,17 @@ typename D::BV evalOp(D &Dom, Op O, const typename D::BV *R, int64_t Imm) {
   case Op::ZEXT_H_RV64: return Dom.zext(R[0], 16);
   case Op::ORC_B:       return Dom.orcb(R[0]);
   case Op::REV8_RV64:   return Dom.bswap(R[0]);
+
+  case Op::PACK:
+    return Dom.or_(ZX32(R[0]), Dom.shl(R[1], C(32)));
+  case Op::PACKH:
+    return Dom.or_(Dom.zext(R[0], 8), Dom.shl(Dom.zext(R[1], 8), C(8)));
+  case Op::PACKW:
+    return SX32(Dom.or_(Dom.zext(R[0], 16), Dom.shl(Dom.zext(R[1], 16), C(16))));
+  case Op::BREV8:  return Dom.brev8(R[0]);
+  case Op::CLMUL:  return Dom.clmul(R[0], R[1]);
+  case Op::CLMULH: return Dom.clmulh(R[0], R[1]);
+  case Op::CLMULR: return Dom.clmulr(R[0], R[1]);
 
   case Op::BCLR:  return Dom.and_(R[0], Dom.not_(OneHot(R[1])));
   case Op::BEXT:  return Dom.and_(Dom.lshr(R[0], Amt6(R[1])), C(1));

@@ -35,6 +35,30 @@ std::optional<TargetInfo> TargetInfo::create(const TargetSubtargetInfo &STI,
     TI.ToOp[It->second] = static_cast<Op>(I);
   }
 
+  // Results with known upper bits, per the ISA manual. On RV64 a load of
+  // fewer than 64 bits extends as its name says; FMV.X.W/H and FCVT.W[U]
+  // sign-extend their 32- or 16-bit result; a float comparison yields 0 or
+  // 1; FCLASS yields a 10-bit mask. Names LLVM does not have are skipped.
+  static const struct {
+    const char *Name;
+    Extension Ext;
+  } Known[] = {
+      {"LB", {true, 8}},         {"LH", {true, 16}},        {"LW", {true, 32}},
+      {"LBU", {false, 8}},       {"LHU", {false, 16}},      {"LWU", {false, 32}},
+      {"FMV_X_W", {true, 32}},   {"FMV_X_H", {true, 16}},
+      {"FCVT_W_S", {true, 32}},  {"FCVT_W_D", {true, 32}},  {"FCVT_W_H", {true, 32}},
+      {"FCVT_WU_S", {true, 32}}, {"FCVT_WU_D", {true, 32}}, {"FCVT_WU_H", {true, 32}},
+      {"FEQ_S", {false, 1}},     {"FEQ_D", {false, 1}},     {"FEQ_H", {false, 1}},
+      {"FLT_S", {false, 1}},     {"FLT_D", {false, 1}},     {"FLT_H", {false, 1}},
+      {"FLE_S", {false, 1}},     {"FLE_D", {false, 1}},     {"FLE_H", {false, 1}},
+      {"FCLASS_S", {false, 10}}, {"FCLASS_D", {false, 10}}, {"FCLASS_H", {false, 10}},
+  };
+  for (const auto &K : Known) {
+    auto It = ByName.find(K.Name);
+    if (It != ByName.end())
+      TI.ResultExt[It->second] = K.Ext;
+  }
+
   for (unsigned R = 1, E = TRI.getNumRegs(); R != E; ++R) {
     StringRef Name = TRI.getName(R);
     unsigned N;
@@ -75,5 +99,11 @@ unsigned TargetInfo::getFeatures(const MachineFunction &MF) {
     F |= F_Zbs;
   if (STI.checkFeatures("+zicond"))
     F |= F_Zicond;
+  if (STI.checkFeatures("+zbkb"))
+    F |= F_Zbkb;
+  if (STI.checkFeatures("+zbc"))
+    F |= F_Zbc;
+  if (STI.checkFeatures("+zbkc"))
+    F |= F_Zbkc;
   return F;
 }

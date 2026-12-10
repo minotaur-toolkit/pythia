@@ -5,8 +5,8 @@ work on LLVM IR, Pythia works on machine IR after instruction selection: it
 looks at the RISC-V instructions the selector chose, and searches for a
 cheaper sequence of RISC-V instructions that provably computes the same value.
 
-It is a research prototype. It targets RV64 integer code (RV64I, M, Zba, Zbb,
-Zbs, Zicond).
+It is a research prototype. It targets RV64 integer code: RV64I, M, Zba, Zbb,
+Zbs, Zbkb, Zbc/Zbkc and Zicond, 91 instructions in all.
 
 ## How it works
 
@@ -17,7 +17,10 @@ can write the function to a `.mir` file and read it back.
 
 1. **Harvest.** For each instruction, follow its operands backwards through
    the instructions Pythia models. The result is an expression over the
-   values where the slice stops (arguments, loads, call results, PHIs).
+   values where the slice stops (arguments, loads, call results, PHIs). Some
+   of those are known to be sign- or zero-extended, and the expression says
+   so: narrow loads, float comparisons and conversions, and arguments and
+   call results that the IR marks `signext` or `zeroext`.
 2. **Cost.** The instructions that would become dead if the value were
    computed some other way are the cost to beat. Only instructions in the same
    block count, because one in another block may run less often.
@@ -73,10 +76,10 @@ three ways:
 - `pythia-selftest` evaluates every instruction on boundary and random
   operands with the interpreter, with the Z3 terms, and with a separate
   reference written with `APInt` at the natural bit widths.
-- `utils/isel-crosscheck.py` compares against LLVM itself. For 90 small IR
+- `utils/isel-crosscheck.py` compares against LLVM itself. For 97 small IR
   functions, `opt` constant-folds a call (the reference), while `llc` selects
-  instructions and `pythia --eval` interprets them. This exercises 83 of the
-  84 instructions; `ORC_B` has no IR pattern.
+  instructions and `pythia --eval` interprets them. This exercises 90 of the
+  91 instructions; `ORC_B` has no IR pattern.
 - The lit tests in `test/` cover harvesting, cost accounting and rewriting.
 
 None of this runs the generated code. There is no RISC-V emulator in the
@@ -90,15 +93,18 @@ codegen tests and 164 from compiler-rt's builtins.
 
 - 902 files went through; the other 14 cannot be read back or finished by
   `llc` even untouched (limits of the MIR format, not of Pythia).
-- 648 replacements in 8,893 functions. Every optimized file passed the machine
+- 727 replacements in 8,893 functions. Every optimized file passed the machine
   verifier and the rest of the backend.
-- Final assembly: 99,196 instructions before, 97,108 after (2.1% fewer). No
-  file got longer; 139 got shorter. Two of LLVM's tests (`clmulr.ll`,
+- Final assembly: 99,196 instructions before, 97,071 after (2.1% fewer). No
+  file got longer; 148 got shorter. Two of LLVM's tests (`clmulr.ll`,
   `clmulh.ll`) account for most of that: with Zicond the backend emits
   `czero.eqz x, x, zero`, which is always zero, a few hundred times. Without
-  them the reduction is 0.76%.
-- compiler-rt builtins alone, which is ordinary C compiled by clang: 1.36%
-  fewer instructions, 47 of 164 files shorter.
+  them the reduction is 0.80%.
+- compiler-rt builtins alone, which is ordinary C compiled by clang: 1.45%
+  fewer instructions, 51 of 164 files shorter.
+- The most common single replacement is a `sext.w` of a register that is
+  already sign-extended. LLVM removes many of those itself in a later pass,
+  so they add less to the final count than their number suggests.
 
 Instruction count is not speed, and the LLVM tests are not normally run with
 this feature set, so read these as "the approach finds real things", not as a
@@ -113,8 +119,11 @@ performance claim.
 - The cost model is a fixed table (`Ops.def`): 1 for simple instructions, 3
   for multiplies, 20 for divides. It knows nothing about a particular core.
 - Loads, stores, floating point, vectors, compares-and-branches and calls are
-  not modelled; their results are opaque inputs. In particular Pythia does not
-  know that `LBU` zero-extends or that an argument is sign-extended.
+  not modelled. Their results are inputs, of which Pythia knows at most how
+  they are extended. It does not know which bits a store or a branch ignores.
+- Arguments are matched to registers only for the C calling convention and
+  only up to the first parameter that is not a pointer or an integer of at
+  most 64 bits.
 - A replacement may not read a value in a way that keeps it alive across a
   call. The check is local to the block and conservative.
 - The solver gives up on many equivalences that involve 64-bit multiplication

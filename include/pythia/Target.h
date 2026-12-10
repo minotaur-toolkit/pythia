@@ -25,6 +25,13 @@ class TargetSubtargetInfo;
 
 namespace pythia {
 
+/// A register known to hold the low \p Bits bits of some value, sign- or
+/// zero-extended to 64 bits.
+struct Extension {
+  bool Signed;
+  unsigned Bits;
+};
+
 class TargetInfo {
 public:
   /// Fails (returning a message) if the subtarget is not RV64 or LLVM does not
@@ -40,6 +47,15 @@ public:
   }
   unsigned getLLVMOpcode(Op O) const { return ToLLVM[static_cast<unsigned>(O)]; }
 
+  /// For an instruction Pythia does not model but whose result has known
+  /// upper bits: narrow loads, float comparisons and conversions.
+  std::optional<Extension> getResultExtension(unsigned LLVMOpcode) const {
+    auto It = ResultExt.find(LLVMOpcode);
+    if (It == ResultExt.end())
+      return std::nullopt;
+    return It->second;
+  }
+
   llvm::MCRegister getX0() const { return X0; }
   /// The register that carries integer argument \p I (a0..a7); a0 also
   /// carries the return value.
@@ -54,6 +70,7 @@ public:
 
 private:
   llvm::DenseMap<unsigned, Op> ToOp;
+  llvm::DenseMap<unsigned, Extension> ResultExt;
   unsigned ToLLVM[NumOps] = {};
   llvm::MCRegister X0;
   llvm::MCRegister ArgRegs[NumArgRegs];

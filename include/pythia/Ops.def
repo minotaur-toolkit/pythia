@@ -5,7 +5,8 @@
 //   Name        LLVM's opcode name (RISCV::Name); also the Pythia enumerator.
 //   NumRegs     number of GPR source operands (0, 1 or 2).
 //   Imm         kind of the trailing immediate operand, or None.
-//   Feature     subtarget feature that provides the instruction.
+//   Feature     subtarget feature that provides the instruction. A_B means
+//               either of two features does.
 //   Cost        cost in units of one simple ALU instruction.
 //   Commutative 1 if the two register operands can be swapped.
 //
@@ -73,19 +74,19 @@ PYTHIA_OP(SH3ADD_UW, 2, None,   Zba, 1, 0)
 PYTHIA_OP(SLLI_UW,   1, Shamt6, Zba, 1, 0)
 
 // Zbb.
-PYTHIA_OP(ANDN,        2, None,   Zbb, 1, 0)
-PYTHIA_OP(ORN,         2, None,   Zbb, 1, 0)
-PYTHIA_OP(XNOR,        2, None,   Zbb, 1, 1)
+PYTHIA_OP(ANDN,        2, None,   Zbb_Zbkb, 1, 0)
+PYTHIA_OP(ORN,         2, None,   Zbb_Zbkb, 1, 0)
+PYTHIA_OP(XNOR,        2, None,   Zbb_Zbkb, 1, 1)
 PYTHIA_OP(MAX,         2, None,   Zbb, 1, 1)
 PYTHIA_OP(MAXU,        2, None,   Zbb, 1, 1)
 PYTHIA_OP(MIN,         2, None,   Zbb, 1, 1)
 PYTHIA_OP(MINU,        2, None,   Zbb, 1, 1)
-PYTHIA_OP(ROL,         2, None,   Zbb, 1, 0)
-PYTHIA_OP(ROR,         2, None,   Zbb, 1, 0)
-PYTHIA_OP(ROLW,        2, None,   Zbb, 1, 0)
-PYTHIA_OP(RORW,        2, None,   Zbb, 1, 0)
-PYTHIA_OP(RORI,        1, Shamt6, Zbb, 1, 0)
-PYTHIA_OP(RORIW,       1, Shamt5, Zbb, 1, 0)
+PYTHIA_OP(ROL,         2, None,   Zbb_Zbkb, 1, 0)
+PYTHIA_OP(ROR,         2, None,   Zbb_Zbkb, 1, 0)
+PYTHIA_OP(ROLW,        2, None,   Zbb_Zbkb, 1, 0)
+PYTHIA_OP(RORW,        2, None,   Zbb_Zbkb, 1, 0)
+PYTHIA_OP(RORI,        1, Shamt6, Zbb_Zbkb, 1, 0)
+PYTHIA_OP(RORIW,       1, Shamt5, Zbb_Zbkb, 1, 0)
 PYTHIA_OP(CLZ,         1, None,   Zbb, 1, 0)
 PYTHIA_OP(CLZW,        1, None,   Zbb, 1, 0)
 PYTHIA_OP(CTZ,         1, None,   Zbb, 1, 0)
@@ -96,7 +97,18 @@ PYTHIA_OP(SEXT_B,      1, None,   Zbb, 1, 0)
 PYTHIA_OP(SEXT_H,      1, None,   Zbb, 1, 0)
 PYTHIA_OP(ZEXT_H_RV64, 1, None,   Zbb, 1, 0)
 PYTHIA_OP(ORC_B,       1, None,   Zbb, 1, 0)
-PYTHIA_OP(REV8_RV64,   1, None,   Zbb, 1, 0)
+PYTHIA_OP(REV8_RV64,   1, None,   Zbb_Zbkb, 1, 0)
+
+// Zbkb. It also provides the Zbb instructions marked Zbb_Zbkb above.
+PYTHIA_OP(PACK,  2, None, Zbkb, 1, 0)
+PYTHIA_OP(PACKH, 2, None, Zbkb, 1, 0)
+PYTHIA_OP(PACKW, 2, None, Zbkb, 1, 0)
+PYTHIA_OP(BREV8, 1, None, Zbkb, 1, 0)
+
+// Zbc and Zbkc: carry-less multiplication.
+PYTHIA_OP(CLMUL,  2, None, Zbc_Zbkc, 3, 1)
+PYTHIA_OP(CLMULH, 2, None, Zbc_Zbkc, 3, 1)
+PYTHIA_OP(CLMULR, 2, None, Zbc,      3, 1)
 
 // Zbs.
 PYTHIA_OP(BCLR,  2, None,   Zbs, 1, 0)

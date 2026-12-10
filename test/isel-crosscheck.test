@@ -5,7 +5,7 @@
 # RUN:   --pythia %pythia_bin/pythia --ops-def %pythia_src/include/pythia/Ops.def \
 # RUN:   | FileCheck %s
 
-# CHECK: instructions checked: 83 of 84
+# CHECK: instructions checked: 90 of 91
 # CHECK-NEXT: not selected by any function: ORC_B
 # CHECK-NOT: MISMATCH
 # CHECK: PASS

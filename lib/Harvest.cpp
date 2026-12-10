@@ -5,13 +5,151 @@
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/TargetInstrInfo.h"
+#include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/IR/Function.h"
 
 using namespace llvm;
 using namespace pythia;
 
+Harvester::Harvester(MachineFunction &MF, const TargetInfo &TI,
+                     ExprContext &Ctx, const HarvestOptions &Opts)
+    : MF(MF), TI(TI), Ctx(Ctx), Opts(Opts) {
+  findArgumentExtensions();
+}
+
+/// Work out which IR parameter arrives in each of a0..a7, and what its
+/// attributes promise. Only the plain case is handled: the C calling
+/// convention, and a leading run of parameters that each take exactly one
+/// integer register. The first parameter that does not (a float, an i128, an
+/// aggregate, a special attribute) ends the run, because where later ones
+/// land then depends on details of the ABI.
+void Harvester::findArgumentExtensions() {
+  const Function &F = MF.getFunction();
+  if (F.getCallingConv() != CallingConv::C || F.isVarArg())
+    return;
+  unsigned Reg = 0;
+  for (const Argument &A : F.args()) {
+    if (Reg == TargetInfo::NumArgRegs)
+      break;
+    Type *T = A.getType();
+    bool OneRegister = T->isPointerTy() ||
+                       (T->isIntegerTy() && T->getIntegerBitWidth() <= 64);
+    for (Attribute::AttrKind K :
+         {Attribute::Nest, Attribute::SwiftError, Attribute::SwiftSelf,
+          Attribute::SwiftAsync, Attribute::InAlloca, Attribute::Preallocated})
+      OneRegister &= !A.hasAttribute(K);
+    if (!OneRegister)
+      break;
+    if (T->isIntegerTy() && T->getIntegerBitWidth() < 64) {
+      if (A.hasSExtAttr())
+        ArgExt[Reg] = Extension{true, T->getIntegerBitWidth()};
+      else if (A.hasZExtAttr())
+        ArgExt[Reg] = Extension{false, T->getIntegerBitWidth()};
+    }
+    ++Reg;
+  }
+}
+
+std::optional<Extension>
+Harvester::knownExtension(const MachineInstr &Def) const {
+  if (std::optional<Extension> E = TI.getResultExtension(Def.getOpcode())) {
+    const MachineOperand &MO = Def.getOperand(0);
+    if (Def.getNumExplicitDefs() == 1 && MO.isReg() && MO.isDef() &&
+        !MO.getSubReg())
+      return E;
+    return std::nullopt;
+  }
+
+  if (!Def.isCopy() || Def.getOperand(0).getSubReg() ||
+      Def.getOperand(1).getSubReg())
+    return std::nullopt;
+  Register Src = Def.getOperand(1).getReg();
+  if (!Src.isPhysical())
+    return std::nullopt;
+  const MachineBasicBlock &MBB = *Def.getParent();
+  const TargetSubtargetInfo &STI = MF.getSubtarget();
+
+  // A call result: CALL @f; ADJCALLSTACKUP; %r = COPY $a0. The callee's
+  // signature says how it extends what it returns.
+  MachineBasicBlock::const_iterator I = Def.getIterator();
+  if (Src == TI.getArgReg(0) && I != MBB.begin() &&
+      std::prev(I)->getOpcode() ==
+          STI.getInstrInfo()->getCallFrameDestroyOpcode()) {
+    --I;
+    if (I == MBB.begin())
+      return std::nullopt;
+    const MachineInstr &Call = *std::prev(I);
+    if (!Call.isCall() || Call.getNumOperands() == 0 ||
+        !Call.getOperand(0).isGlobal())
+      return std::nullopt;
+    const auto *Callee = dyn_cast<Function>(Call.getOperand(0).getGlobal());
+    if (!Callee)
+      return std::nullopt;
+    const auto *Ty = dyn_cast<IntegerType>(Callee->getReturnType());
+    if (!Ty || Ty->getBitWidth() >= 64)
+      return std::nullopt;
+    if (Callee->hasRetAttribute(Attribute::SExt))
+      return Extension{true, Ty->getBitWidth()};
+    if (Callee->hasRetAttribute(Attribute::ZExt))
+      return Extension{false, Ty->getBitWidth()};
+    return std::nullopt;
+  }
+
+  // An incoming argument: a copy in the entry block, with nothing before it
+  // that could have changed the register.
+  if (&MBB != &MF.front())
+    return std::nullopt;
+  for (unsigned A = 0; A < TargetInfo::NumArgRegs; ++A) {
+    if (Src != TI.getArgReg(A))
+      continue;
+    if (!ArgExt[A])
+      return std::nullopt;
+    for (const MachineInstr &MI : MBB) {
+      if (&MI == &Def)
+        return ArgExt[A];
+      if (MI.isCall() || MI.modifiesRegister(Src, STI.getRegisterInfo()))
+        return std::nullopt;
+    }
+  }
+  return std::nullopt;
+}
+
+/// The value of a register that holds an extended value, written with the
+/// instructions that perform the extension. \p In stands for the value
+/// before extension, which no register holds.
+const Expr *Harvester::extend(const Expr *In, Extension E) {
+  auto Unary = [&](Op O, int64_t Imm = 0) {
+    return Ctx.getInst(O, {In}, Imm, /*Fold=*/true);
+  };
+  auto Shifts = [&](Op Right) {
+    const Expr *Up = Unary(Op::SLLI, 64 - E.Bits);
+    return Ctx.getInst(Right, {Up}, 64 - E.Bits, /*Fold=*/true);
+  };
+  if (E.Signed) {
+    if (E.Bits == 32)
+      return Unary(Op::ADDIW);
+    if (E.Bits == 16)
+      return Unary(Op::SEXT_H);
+    if (E.Bits == 8)
+      return Unary(Op::SEXT_B);
+    return Shifts(Op::SRAI);
+  }
+  if (E.Bits == 32)
+    return Ctx.getInst(Op::ADD_UW, {In, Ctx.getConst(0)}, 0, /*Fold=*/true);
+  if (E.Bits == 16)
+    return Unary(Op::ZEXT_H_RV64);
+  if (E.Bits <= 11)
+    return Unary(Op::ANDI, (1 << E.Bits) - 1);
+  return Shifts(Op::SRLI);
+}
+
 struct Harvester::State {
   DenseMap<Register, const Expr *> Memo;
   SmallVector<Register, 8> Inputs;
+  SmallVector<bool, 8> Hidden;
+  /// Input registers with known upper bits, and what they hold.
+  SmallVector<std::pair<Register, const Expr *>, 4> Known;
   /// Instructions looked through, each after the instructions it uses.
   SmallVector<MachineInstr *, 16> Slice;
   unsigned NumInsts = 0;
@@ -83,11 +221,19 @@ const Expr *Harvester::build(Register R, unsigned Depth, State &S) {
   }
 
   if (!E) {
-    // The slice stops here; R is an input.
+    // The slice stops here; R is an input. If its upper bits are known, R is
+    // an extension of a hidden input instead.
     if (!Def || Def->isImplicitDef())
       S.ReadsUndef = true;
     E = Ctx.getInput(S.Inputs.size());
     S.Inputs.push_back(R);
+    std::optional<Extension> Ext =
+        Def ? knownExtension(*Def) : std::nullopt;
+    S.Hidden.push_back(Ext.has_value());
+    if (Ext) {
+      E = extend(E, *Ext);
+      S.Known.push_back({R, E});
+    }
   }
   S.Memo[R] = E;
   return E;
@@ -138,7 +284,13 @@ bool Harvester::harvest(MachineInstr &Root, Candidate &C) {
   C.LHS = LHS;
   C.NumLHSInputs = S.Inputs.size();
   C.Inputs = S.Inputs;
+  C.Hidden = S.Hidden;
   C.Available.clear();
+  for (auto &[Reg, E] : S.Known) {
+    C.Available.push_back(E);
+    C.Inputs.push_back(Reg);
+  }
+  C.NumKnown = S.Known.size();
   C.Dying.clear();
   C.Cost = 0;
 
@@ -174,9 +326,9 @@ bool Harvester::harvest(MachineInstr &Root, Candidate &C) {
   // Whatever survives is computed anyway and dominates Root, so a replacement
   // can read it at no cost. Offer the values nearest to Root first. Copies
   // are skipped: they carry the same value as their source.
-  DenseSet<const Expr *> Offered;
+  DenseSet<const Expr *> Offered(C.Available.begin(), C.Available.end());
   for (MachineInstr *MI : reverse(S.Slice)) {
-    if (C.Available.size() >= Opts.MaxAvailable)
+    if (C.Available.size() >= C.NumKnown + Opts.MaxAvailable)
       break;
     if (Dead.count(MI) || MI->isCopy())
       continue;

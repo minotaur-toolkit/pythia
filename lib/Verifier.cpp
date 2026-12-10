@@ -87,6 +87,35 @@ struct Z3Domain {
       R = z3::concat(R, Byte(I - 8));
     return R;
   }
+  BV brev8(BV A) {
+    // Most significant output bit first: output bit 8b+p is input bit 8b+7-p.
+    auto Out = [&](unsigned Bit) {
+      unsigned In = (Bit & ~7u) | (7 - (Bit & 7));
+      return A.extract(In, In);
+    };
+    BV R = Out(63);
+    for (unsigned Bit = 63; Bit-- > 0;)
+      R = z3::concat(R, Out(Bit));
+    return R;
+  }
+  BV clmul(BV A, BV B) {
+    BV R = c(0);
+    for (unsigned I = 0; I < 64; ++I)
+      R = R ^ z3::ite(bit(B, I), z3::shl(A, c(I)), c(0));
+    return R;
+  }
+  BV clmulh(BV A, BV B) {
+    BV R = c(0);
+    for (unsigned I = 1; I < 64; ++I)
+      R = R ^ z3::ite(bit(B, I), z3::lshr(A, c(64 - I)), c(0));
+    return R;
+  }
+  BV clmulr(BV A, BV B) {
+    BV R = c(0);
+    for (unsigned I = 0; I < 64; ++I)
+      R = R ^ z3::ite(bit(B, I), z3::lshr(A, c(63 - I)), c(0));
+    return R;
+  }
   Bool eq(BV A, BV B) { return A == B; }
   Bool ult(BV A, BV B) { return z3::ult(A, B); }
   Bool slt(BV A, BV B) { return A < B; }

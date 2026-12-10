@@ -62,9 +62,11 @@ struct Val {
 
 class Search {
 public:
-  Search(ExprContext &Ctx, const Expr *LHS, unsigned NumInputs, unsigned Budget,
-         unsigned Features, unsigned MaxInsts,
-         const std::vector<std::vector<uint64_t>> &Tests)
+  /// \p Tests assign a value to each of \p NumInputs inputs; the search may
+  /// read every input except those marked in \p Hidden.
+  Search(ExprContext &Ctx, const Expr *LHS, unsigned NumInputs,
+         ArrayRef<bool> Hidden, unsigned Budget, unsigned Features,
+         unsigned MaxInsts, const std::vector<std::vector<uint64_t>> &Tests)
       : Ctx(Ctx), NumInputs(NumInputs), Budget(Budget), Features(Features),
         MaxInsts(MaxInsts), K(Tests.size()), Seen(16, SigHash{this}, SigEq{this}) {
     Target.resize(K);
@@ -72,6 +74,8 @@ public:
       Target[T] = evaluate(LHS, Tests[T]);
 
     for (unsigned I = 0; I < NumInputs; ++I) {
+      if (I < Hidden.size() && Hidden[I])
+        continue;
       for (unsigned T = 0; T < K; ++T)
         Sigs.push_back(Tests[T][I]);
       Vals.push_back({Val::Input, Op::NumOps, static_cast<int>(I), -1, 0, 0});
@@ -109,10 +113,7 @@ private:
 
   const uint64_t *sig(unsigned V) const { return &Sigs[size_t(V) * K]; }
 
-  bool enabled(Op O) const {
-    unsigned F = getOpInfo(O).Feature;
-    return (F & Features) == F;
-  }
+  bool enabled(Op O) const { return isAvailable(O, Features); }
 
   ArrayRef<int64_t> pool(ImmKind Kind) const {
     switch (Kind) {
@@ -433,11 +434,13 @@ const Expr *canonicalize(ExprContext &Ctx, const Expr *E) {
 
 const Expr *Synthesizer::synthesize(const Expr *LHS, unsigned NumInputs,
                                     unsigned LHSCost, unsigned Features,
-                                    ArrayRef<const Expr *> Available) {
+                                    ArrayRef<const Expr *> Available,
+                                    ArrayRef<bool> Hidden) {
   ++Stats.Queries;
   assert(getNumInputs(LHS) <= NumInputs && "LHS uses an input it does not have");
   auto Key = std::make_tuple(LHS, NumInputs, LHSCost, Features,
-                             std::vector<const Expr *>(Available.begin(), Available.end()));
+                             std::vector<const Expr *>(Available.begin(), Available.end()),
+                             std::vector<bool>(Hidden.begin(), Hidden.end()));
   auto It = Cache.find(Key);
   if (It != Cache.end()) {
     ++Stats.CacheHits;
@@ -446,11 +449,12 @@ const Expr *Synthesizer::synthesize(const Expr *LHS, unsigned NumInputs,
   const Expr *&Slot = Cache[Key];
   Slot = nullptr;
 
-  if (LHSCost == 0 || NumInputs > Opts.MaxInputs)
+  unsigned Readable = NumInputs - llvm::count(Hidden, true);
+  if (LHSCost == 0 || Readable > Opts.MaxInputs)
     return nullptr;
-  // Leaves beyond the limit are dropped; the nearest available values come
-  // first, so those are the ones kept.
-  Available = Available.take_front(Opts.MaxInputs - NumInputs);
+  // Leaves beyond the limit are dropped. Registers with known upper bits come
+  // first and then the nearest live values, so those are the ones kept.
+  Available = Available.take_front(Opts.MaxInputs - Readable);
   unsigned NumLeaves = NumInputs + Available.size();
   // A test vector holds the inputs followed by the available values, which
   // makes the latter look like ordinary inputs to the search.
@@ -504,7 +508,8 @@ const Expr *Synthesizer::synthesize(const Expr *LHS, unsigned NumInputs,
   unsigned NumUnknown = 0;
   const Expr *Found = nullptr;
   for (unsigned Attempt = 0; Attempt <= Opts.MaxRestarts; ++Attempt) {
-    Search S(Ctx, LHS, NumLeaves, LHSCost, Features, Opts.MaxInsts, Tests);
+    Search S(Ctx, LHS, NumLeaves, Hidden, LHSCost, Features, Opts.MaxInsts,
+             Tests);
     Verdict Res = S.run([&](const Expr *RHS) {
       if (GaveUp.count(RHS))
         return Verdict::Reject;

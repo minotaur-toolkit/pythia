@@ -6,6 +6,8 @@
 #include "pythia/Harvest.h"
 #include "pythia/Synth.h"
 #include "pythia/Verifier.h"
+#include <map>
+#include <string>
 
 namespace llvm {
 class MachineFunction;
@@ -22,6 +24,8 @@ struct Options {
   bool Rewrite = true;
   /// If set, each replacement is printed here as "LHS => RHS".
   llvm::raw_ostream *Log = nullptr;
+  /// Count which instructions the slices stop at (see Stats::Leaves).
+  bool CountLeaves = false;
 };
 
 struct Stats {
@@ -33,6 +37,9 @@ struct Stats {
   unsigned CostAfter = 0;
   unsigned InstsRemoved = 0;
   unsigned InstsAdded = 0;
+  /// For each opcode, how many slice inputs it defines. These are the
+  /// instructions Pythia would have to understand to see further.
+  std::map<std::string, unsigned> Leaves;
 };
 
 /// Replace the instructions in \p C.Dying by the program \p RHS, which

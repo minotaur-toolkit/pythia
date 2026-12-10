@@ -63,9 +63,11 @@ public:
   /// \p LHS is over inputs %0..%NumInputs-1. \p Available lists further
   /// values, as expressions over those inputs, that the program may read for
   /// free; in the result, Available[j] appears as input %(NumInputs + j).
+  /// The program never reads an input %i with \p Hidden[i] set.
   const Expr *synthesize(const Expr *LHS, unsigned NumInputs, unsigned LHSCost,
                          unsigned Features,
-                         llvm::ArrayRef<const Expr *> Available = {});
+                         llvm::ArrayRef<const Expr *> Available = {},
+                         llvm::ArrayRef<bool> Hidden = {});
 
   const SynthStats &getStats() const { return Stats; }
 
@@ -75,7 +77,7 @@ private:
   SynthOptions Opts;
   SynthStats Stats;
   std::map<std::tuple<const Expr *, unsigned, unsigned, unsigned,
-                      std::vector<const Expr *>>,
+                      std::vector<const Expr *>, std::vector<bool>>,
            const Expr *>
       Cache;
   uint64_t RngState = 0x9e3779b97f4a7c15ULL;

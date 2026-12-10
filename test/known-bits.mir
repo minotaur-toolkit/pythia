@@ -1,0 +1,236 @@
+# Registers whose upper bits are known without Pythia modelling the
+# instruction that defines them: narrow loads, float comparisons and
+# conversions, and arguments and call results that the IR marks signext or
+# zeroext. In the log such a register appears as an extension of an input
+# that is not itself a register.
+#
+# RUN: pythia %s -o - --show-rewrites --check-mir 2>%t.log | FileCheck %s
+# RUN: FileCheck %s --check-prefix=LOG --input-file=%t.log
+
+--- |
+  target triple = "riscv64"
+  declare signext i32 @returns_int()
+  declare i64 @returns_long()
+  define i64 @load_byte(ptr %p) { ret i64 0 }
+  define i64 @load_word(ptr %p) { ret i64 0 }
+  define i64 @load_byte_signed(ptr %p) #0 { ret i64 0 }
+  define i64 @float_compare(double %a, double %b) #1 { ret i64 0 }
+  define i64 @float_to_int(double %a) #1 { ret i64 0 }
+  define i64 @int_argument(i32 signext %a) { ret i64 0 }
+  define i64 @byte_argument(i64 %a, i8 zeroext %b) { ret i64 0 }
+  define i64 @plain_argument(i32 %a) { ret i64 0 }
+  define i64 @after_float_argument(double %d, i32 signext %a) #1 { ret i64 0 }
+  define i64 @call_result() { ret i64 0 }
+  define i64 @not_an_argument(i32 signext %a) { ret i64 0 }
+  attributes #0 = { "target-features"="+zbb" }
+  attributes #1 = { "target-features"="+d" }
+...
+---
+# lbu zero-extends, so masking to 8 bits afterwards does nothing.
+# CHECK-LABEL: name: load_byte
+# CHECK:      %1:gpr = LBU %0, 0
+# CHECK-NEXT: $x10 = COPY %1
+# LOG: load_byte: (ANDI (ANDI %0 255) 255) => %1  ; cost 1 -> 0, %1 = (ANDI %0 255)
+name: load_byte
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    %0:gpr = COPY $x10
+    %1:gpr = LBU %0, 0 :: (load (s8) from %ir.p)
+    %2:gpr = ANDI %1, 255
+    $x10 = COPY %2
+    PseudoRET implicit $x10
+...
+---
+# lw sign-extends, so sext.w afterwards does nothing.
+# CHECK-LABEL: name: load_word
+# CHECK:      %1:gpr = LW %0, 0
+# CHECK-NEXT: $x10 = COPY %1
+# LOG: load_word: (ADDIW (ADDIW %0 0) 0) => %1
+name: load_word
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    %0:gpr = COPY $x10
+    %1:gpr = LW %0, 0 :: (load (s32) from %ir.p)
+    %2:gpr = ADDIW %1, 0
+    $x10 = COPY %2
+    PseudoRET implicit $x10
+...
+---
+# lb sign-extends from bit 7. Its sign bit is therefore bit 7, so "negative?"
+# needs no shift pair; and zero-extending it is not a no-op.
+# CHECK-LABEL: name: load_byte_signed
+# CHECK:      %1:gpr = LB %0, 0
+# CHECK-NEXT: %2:gpr = ANDI %1, 255
+# CHECK-NEXT: %4:gpr = SLT %1, $x0
+# LOG-NOT: load_byte_signed: (ANDI
+# LOG: load_byte_signed: (SRLI (SLLI (SEXT_B %0) 56) 63) => (SLT %1 0)  ; cost 2 -> 1, %1 = (SEXT_B %0)
+name: load_byte_signed
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    %0:gpr = COPY $x10
+    %1:gpr = LB %0, 0 :: (load (s8) from %ir.p)
+    %2:gpr = ANDI %1, 255
+    %3:gpr = SLLI %1, 56
+    %4:gpr = SRLI %3, 63
+    $x10 = COPY %2
+    $x11 = COPY %4
+    PseudoRET implicit $x10, implicit $x11
+...
+---
+# A float comparison yields 0 or 1.
+# CHECK-LABEL: name: float_compare
+# CHECK:      %2:gpr = nofpexcept FEQ_D %0, %1
+# CHECK-NEXT: $x10 = COPY %2
+# LOG: float_compare: (ANDI (ANDI %0 1) 1) => %1
+name: float_compare
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $f10_d, $f11_d
+    %0:fpr64 = COPY $f10_d
+    %1:fpr64 = COPY $f11_d
+    %2:gpr = nofpexcept FEQ_D %0, %1
+    %3:gpr = ANDI %2, 1
+    $x10 = COPY %3
+    PseudoRET implicit $x10
+...
+---
+# fcvt.w.d produces a sign-extended 32-bit integer.
+# CHECK-LABEL: name: float_to_int
+# CHECK:      %1:gpr = nofpexcept FCVT_W_D %0, 1
+# CHECK-NEXT: $x10 = COPY %1
+# LOG: float_to_int: (ADDIW (ADDIW %0 0) 0) => %1
+name: float_to_int
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $f10_d
+    %0:fpr64 = COPY $f10_d
+    %1:gpr = nofpexcept FCVT_W_D %0, 1
+    %2:gpr = ADDIW %1, 0
+    $x10 = COPY %2
+    PseudoRET implicit $x10
+...
+---
+# An i32 argument marked signext arrives sign-extended.
+# CHECK-LABEL: name: int_argument
+# CHECK:      %0:gpr = COPY $x10
+# CHECK-NEXT: $x10 = COPY %0
+# LOG: int_argument: (ADDIW (ADDIW %0 0) 0) => %1
+name: int_argument
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    %0:gpr = COPY $x10
+    %1:gpr = ADDIW %0, 0
+    $x10 = COPY %1
+    PseudoRET implicit $x10
+...
+---
+# The second parameter is in a1, and it is a zero-extended byte.
+# CHECK-LABEL: name: byte_argument
+# CHECK:      %1:gpr = COPY $x11
+# CHECK-NEXT: %2:gpr = ANDI %0, 255
+# CHECK-NEXT: $x10 = COPY %2
+# CHECK-NEXT: $x11 = COPY %1
+# LOG: byte_argument: (ANDI (ANDI %0 255) 255) => %1
+name: byte_argument
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10, $x11
+    %0:gpr = COPY $x10
+    %1:gpr = COPY $x11
+    %2:gpr = ANDI %0, 255
+    %3:gpr = ANDI %1, 255
+    $x10 = COPY %2
+    $x11 = COPY %3
+    PseudoRET implicit $x10, implicit $x11
+...
+---
+# Without the attribute the upper bits of an i32 argument are unknown.
+# CHECK-LABEL: name: plain_argument
+# CHECK:      %1:gpr = ADDIW %0, 0
+# LOG-NOT: plain_argument
+name: plain_argument
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    %0:gpr = COPY $x10
+    %1:gpr = ADDIW %0, 0
+    $x10 = COPY %1
+    PseudoRET implicit $x10
+...
+---
+# Which register a parameter arrives in after a float parameter depends on the
+# ABI, so Pythia stops matching parameters to registers there.
+# CHECK-LABEL: name: after_float_argument
+# CHECK:      %1:gpr = ADDIW %0, 0
+# LOG-NOT: after_float_argument
+name: after_float_argument
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    %0:gpr = COPY $x10
+    %1:gpr = ADDIW %0, 0
+    $x10 = COPY %1
+    PseudoRET implicit $x10
+...
+---
+# A call result is extended as the callee's signature says; a callee that
+# returns i64 promises nothing.
+# CHECK-LABEL: name: call_result
+# CHECK:      %0:gpr = COPY $x10
+# CHECK-NEXT: ADJCALLSTACKDOWN
+# CHECK:      %2:gpr = COPY $x10
+# CHECK-NEXT: %3:gpr = ADDIW %2, 0
+# CHECK-NEXT: %4:gpr = ADD %0, %3
+# LOG: call_result: (ADDIW (ADDIW %0 0) 0) => %1
+# LOG-NOT: call_result
+name: call_result
+tracksRegLiveness: true
+body: |
+  bb.0:
+    ADJCALLSTACKDOWN 0, 0, implicit-def dead $x2, implicit $x2
+    PseudoCALL target-flags(riscv-call) @returns_int, csr_ilp32_lp64, implicit-def dead $x1, implicit-def $x2, implicit-def $x10
+    ADJCALLSTACKUP 0, 0, implicit-def dead $x2, implicit $x2
+    %0:gpr = COPY $x10
+    %1:gpr = ADDIW %0, 0
+    ADJCALLSTACKDOWN 0, 0, implicit-def dead $x2, implicit $x2
+    PseudoCALL target-flags(riscv-call) @returns_long, csr_ilp32_lp64, implicit-def dead $x1, implicit-def $x2, implicit-def $x10
+    ADJCALLSTACKUP 0, 0, implicit-def dead $x2, implicit $x2
+    %2:gpr = COPY $x10
+    %3:gpr = ADDIW %2, 0
+    %4:gpr = ADD %1, %3
+    $x10 = COPY %4
+    PseudoRET implicit $x10
+...
+---
+# a0 after a call is the call's result, not this function's first argument,
+# even in the entry block.
+# CHECK-LABEL: name: not_an_argument
+# CHECK:      %0:gpr = COPY $x10
+# CHECK-NEXT: %1:gpr = ADDIW %0, 0
+# LOG-NOT: not_an_argument
+name: not_an_argument
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    ADJCALLSTACKDOWN 0, 0, implicit-def dead $x2, implicit $x2
+    PseudoCALL target-flags(riscv-call) @returns_long, csr_ilp32_lp64, implicit $x10, implicit-def dead $x1, implicit-def $x2, implicit-def $x10
+    ADJCALLSTACKUP 0, 0, implicit-def dead $x2, implicit $x2
+    %0:gpr = COPY $x10
+    %1:gpr = ADDIW %0, 0
+    $x10 = COPY %1
+    PseudoRET implicit $x10
+...
