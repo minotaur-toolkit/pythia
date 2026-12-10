@@ -1,0 +1,66 @@
+# What is left alone: values Pythia cannot model are inputs, and a slice that
+# reads an undefined value is not touched at all.
+#
+# RUN: pythia %s -o - --show-rewrites --check-mir 2>%t.log | FileCheck %s
+# RUN: FileCheck %s --check-prefix=LOG --input-file=%t.log --allow-empty
+
+--- |
+  target triple = "riscv64"
+  @g = global i64 0
+  define i64 @undef_input() { ret i64 0 }
+  define i64 @symbolic_operand() { ret i64 0 }
+  define i64 @through_load(ptr %p) { ret i64 0 }
+...
+---
+# x ^ x is zero for every x, but an IMPLICIT_DEF may read differently at each
+# use, so the slice is skipped rather than reasoned about.
+# CHECK-LABEL: name: undef_input
+# CHECK:      %0:gpr = IMPLICIT_DEF
+# CHECK-NEXT: %1:gpr = XOR %0, %0
+# LOG-NOT: undef_input
+name: undef_input
+tracksRegLiveness: true
+body: |
+  bb.0:
+    %0:gpr = IMPLICIT_DEF
+    %1:gpr = XOR %0, %0
+    $x10 = COPY %1
+    PseudoRET implicit $x10
+...
+---
+# The address of a global is not a constant Pythia knows, so LUI and ADDI with
+# symbolic operands are opaque; the arithmetic on top of them is still fair game.
+# CHECK-LABEL: name: symbolic_operand
+# CHECK:      %0:gpr = LUI target-flags(riscv-hi) @g
+# CHECK-NEXT: %1:gpr = ADDI %0, target-flags(riscv-lo) @g
+# CHECK-NEXT: $x10 = COPY %1
+# LOG: symbolic_operand: (ADDI (ADDI %0 8) -8) => %0  ; cost 2 -> 0
+name: symbolic_operand
+tracksRegLiveness: true
+body: |
+  bb.0:
+    %0:gpr = LUI target-flags(riscv-hi) @g
+    %1:gpr = ADDI %0, target-flags(riscv-lo) @g
+    %2:gpr = ADDI %1, 8
+    %3:gpr = ADDI %2, -8
+    $x10 = COPY %3
+    PseudoRET implicit $x10
+...
+---
+# A load is an input like any other; Pythia does not know LBU zero-extends, so
+# the mask stays.
+# CHECK-LABEL: name: through_load
+# CHECK:      %1:gpr = LBU %0, 0
+# CHECK-NEXT: %2:gpr = ANDI %1, 255
+# LOG-NOT: through_load
+name: through_load
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    %0:gpr = COPY $x10
+    %1:gpr = LBU %0, 0 :: (load (s8) from %ir.p)
+    %2:gpr = ANDI %1, 255
+    $x10 = COPY %2
+    PseudoRET implicit $x10
+...

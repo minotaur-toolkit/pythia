@@ -1,0 +1,168 @@
+# What gets replaced, and with what.
+#
+# RUN: pythia %s -o - --show-rewrites --check-mir 2>%t.log | FileCheck %s
+# RUN: FileCheck %s --check-prefix=LOG --input-file=%t.log
+# RUN: pythia %s -o - --dry-run | FileCheck %s --check-prefix=DRY
+
+--- |
+  target triple = "riscv64"
+  define i64 @zext_h(i64 %a) #0 { ret i64 %a }
+  define i64 @zext_h_base(i64 %a) { ret i64 %a }
+  define i64 @forward(i64 %a, i64 %b) { ret i64 %a }
+  define i64 @zero(i64 %a) { ret i64 %a }
+  define i64 @constant() { ret i64 0 }
+  define i64 @sext_w(i64 %a, i64 %b) { ret i64 %a }
+  define i64 @zext_w(i64 %a, i64 %b) #0 { ret i64 %a }
+  define i64 @mul9(i64 %a) #0 { ret i64 %a }
+  attributes #0 = { "target-features"="+m,+zba,+zbb" }
+...
+---
+# Two shifts are one zext.h when Zbb is available.
+# CHECK-LABEL: name: zext_h
+# CHECK:      %0:gpr = COPY $x10
+# CHECK-NEXT: %2:gpr = ZEXT_H_RV64 %0
+# CHECK-NEXT: $x10 = COPY %2
+# LOG: zext_h: (SRLI (SLLI %0 48) 48) => (ZEXT_H_RV64 %0)  ; cost 2 -> 1
+# DRY-LABEL: name: zext_h
+# DRY: SLLI %0, 48
+name: zext_h
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    %0:gpr = COPY $x10
+    %1:gpr = SLLI %0, 48
+    %2:gpr = SRLI %1, 48
+    $x10 = COPY %2
+    PseudoRET implicit $x10
+...
+---
+# Without Zbb there is nothing cheaper, and the instruction is not used.
+# CHECK-LABEL: name: zext_h_base
+# CHECK:      %1:gpr = SLLI %0, 48
+# CHECK-NEXT: %2:gpr = SRLI %1, 48
+# LOG-NOT: zext_h_base
+name: zext_h_base
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    %0:gpr = COPY $x10
+    %1:gpr = SLLI %0, 48
+    %2:gpr = SRLI %1, 48
+    $x10 = COPY %2
+    PseudoRET implicit $x10
+...
+---
+# The value already exists: its users are pointed at it.
+# CHECK-LABEL: name: forward
+# CHECK:      %1:gpr = COPY $x11
+# CHECK-NEXT: %2:gpr = ADD %0, %1
+# CHECK-NEXT: $x10 = COPY %0
+# CHECK-NEXT: $x11 = COPY %2
+# LOG: forward: (XOR %1 (XOR %0 %1)) => %0  ; cost 2 -> 0
+name: forward
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10, $x11
+    %0:gpr = COPY $x10
+    %1:gpr = COPY $x11
+    %2:gpr = ADD %0, %1
+    %3:gpr = XOR %0, %1
+    %4:gpr = XOR %3, %1
+    $x10 = COPY %4
+    $x11 = COPY %2
+    PseudoRET implicit $x10, implicit $x11
+...
+---
+# A value that is always zero becomes a copy of x0.
+# CHECK-LABEL: name: zero
+# CHECK:      %0:gpr = COPY $x10
+# CHECK-NEXT: %3:gpr = COPY $x0
+# CHECK-NEXT: $x10 = COPY %3
+# LOG: zero: (AND (SLLI %0 8) (SRLI %0 60)) => 0  ; cost 3 -> 0
+name: zero
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    %0:gpr = COPY $x10
+    %1:gpr = SLLI %0, 8
+    %2:gpr = SRLI %0, 60
+    %3:gpr = AND %1, %2
+    $x10 = COPY %3
+    PseudoRET implicit $x10
+...
+---
+# Constants fold; the result is materialized from x0.
+# CHECK-LABEL: name: constant
+# CHECK:      bb.0:
+# CHECK-NEXT: %3:gpr = ADDI $x0, 1020
+# CHECK-NEXT: $x10 = COPY %3
+# LOG: constant: 1020 => (ADDI 0 1020)  ; cost 3 -> 1
+name: constant
+tracksRegLiveness: true
+body: |
+  bb.0:
+    %0:gpr = ADDI $x0, 255
+    %1:gpr = COPY $x0
+    %2:gpr = SH2ADD %0, %1
+    %3:gpr = ADDI %2, 0
+    $x10 = COPY %3
+    PseudoRET implicit $x10
+...
+---
+# sext.w and zext.w are spelled the way the backend spells them.
+# CHECK-LABEL: name: sext_w
+# CHECK:      %5:gpr = XOR %0, %1
+# CHECK-NEXT: %4:gpr = ADDIW %5, 0
+# LOG: sext_w: (XOR (ADDIW %0 0) (ADDIW %1 0)) => (ADDIW (XOR %0 %1) 0)  ; cost 3 -> 2
+name: sext_w
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10, $x11
+    %0:gpr = COPY $x10
+    %1:gpr = COPY $x11
+    %2:gpr = ADDIW %0, 0
+    %3:gpr = ADDIW %1, 0
+    %4:gpr = XOR %2, %3
+    $x10 = COPY %4
+    PseudoRET implicit $x10
+...
+---
+# CHECK-LABEL: name: zext_w
+# CHECK:      %5:gpr = ADD %0, %1
+# CHECK-NEXT: %4:gpr = ADD_UW %5, $x0
+# LOG: zext_w: (SRLI (SLLI (ADD %0 %1) 32) 32) => (ADD_UW (ADD %0 %1) 0)  ; cost 3 -> 2
+name: zext_w
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10, $x11
+    %0:gpr = COPY $x10
+    %1:gpr = COPY $x11
+    %2:gpr = ADD %0, %1
+    %3:gpr = SLLI %2, 32
+    %4:gpr = SRLI %3, 32
+    $x10 = COPY %4
+    PseudoRET implicit $x10
+...
+---
+# A multiply by a constant costs more than a shift-and-add.
+# CHECK-LABEL: name: mul9
+# CHECK:      %0:gpr = COPY $x10
+# CHECK-NEXT: %2:gpr = SH3ADD %0, %0
+# LOG: mul9: (MUL %0 9) => (SH3ADD %0 %0)  ; cost 4 -> 1
+name: mul9
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    %0:gpr = COPY $x10
+    %1:gpr = ADDI $x0, 9
+    %2:gpr = MUL %0, %1
+    $x10 = COPY %2
+    PseudoRET implicit $x10
+...

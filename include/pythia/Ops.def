@@ -1,0 +1,115 @@
+//===- Ops.def - RISC-V instructions Pythia understands ---------*- C++ -*-===//
+//
+// PYTHIA_OP(Name, NumRegs, Imm, Feature, Cost, Commutative)
+//
+//   Name        LLVM's opcode name (RISCV::Name); also the Pythia enumerator.
+//   NumRegs     number of GPR source operands (0, 1 or 2).
+//   Imm         kind of the trailing immediate operand, or None.
+//   Feature     subtarget feature that provides the instruction.
+//   Cost        cost in units of one simple ALU instruction.
+//   Commutative 1 if the two register operands can be swapped.
+//
+// Every instruction here is a total, side-effect-free function of its
+// operands on RV64: one GPR result, no traps, no implicit state.
+//
+//===----------------------------------------------------------------------===//
+
+// RV64I, register-register.
+PYTHIA_OP(ADD,   2, None,   I, 1, 1)
+PYTHIA_OP(SUB,   2, None,   I, 1, 0)
+PYTHIA_OP(AND,   2, None,   I, 1, 1)
+PYTHIA_OP(OR,    2, None,   I, 1, 1)
+PYTHIA_OP(XOR,   2, None,   I, 1, 1)
+PYTHIA_OP(SLL,   2, None,   I, 1, 0)
+PYTHIA_OP(SRL,   2, None,   I, 1, 0)
+PYTHIA_OP(SRA,   2, None,   I, 1, 0)
+PYTHIA_OP(SLT,   2, None,   I, 1, 0)
+PYTHIA_OP(SLTU,  2, None,   I, 1, 0)
+PYTHIA_OP(ADDW,  2, None,   I, 1, 1)
+PYTHIA_OP(SUBW,  2, None,   I, 1, 0)
+PYTHIA_OP(SLLW,  2, None,   I, 1, 0)
+PYTHIA_OP(SRLW,  2, None,   I, 1, 0)
+PYTHIA_OP(SRAW,  2, None,   I, 1, 0)
+
+// RV64I, register-immediate.
+PYTHIA_OP(ADDI,  1, SImm12, I, 1, 0)
+PYTHIA_OP(ANDI,  1, SImm12, I, 1, 0)
+PYTHIA_OP(ORI,   1, SImm12, I, 1, 0)
+PYTHIA_OP(XORI,  1, SImm12, I, 1, 0)
+PYTHIA_OP(SLTI,  1, SImm12, I, 1, 0)
+PYTHIA_OP(SLTIU, 1, SImm12, I, 1, 0)
+PYTHIA_OP(ADDIW, 1, SImm12, I, 1, 0)
+PYTHIA_OP(SLLI,  1, Shamt6, I, 1, 0)
+PYTHIA_OP(SRLI,  1, Shamt6, I, 1, 0)
+PYTHIA_OP(SRAI,  1, Shamt6, I, 1, 0)
+PYTHIA_OP(SLLIW, 1, Shamt5, I, 1, 0)
+PYTHIA_OP(SRLIW, 1, Shamt5, I, 1, 0)
+PYTHIA_OP(SRAIW, 1, Shamt5, I, 1, 0)
+PYTHIA_OP(LUI,   0, UImm20, I, 1, 0)
+
+// M.
+PYTHIA_OP(MUL,    2, None, M, 3, 1)
+PYTHIA_OP(MULH,   2, None, M, 3, 1)
+PYTHIA_OP(MULHSU, 2, None, M, 3, 0)
+PYTHIA_OP(MULHU,  2, None, M, 3, 1)
+PYTHIA_OP(MULW,   2, None, M, 3, 1)
+PYTHIA_OP(DIV,    2, None, M, 20, 0)
+PYTHIA_OP(DIVU,   2, None, M, 20, 0)
+PYTHIA_OP(REM,    2, None, M, 20, 0)
+PYTHIA_OP(REMU,   2, None, M, 20, 0)
+PYTHIA_OP(DIVW,   2, None, M, 20, 0)
+PYTHIA_OP(DIVUW,  2, None, M, 20, 0)
+PYTHIA_OP(REMW,   2, None, M, 20, 0)
+PYTHIA_OP(REMUW,  2, None, M, 20, 0)
+
+// Zba.
+PYTHIA_OP(SH1ADD,    2, None,   Zba, 1, 0)
+PYTHIA_OP(SH2ADD,    2, None,   Zba, 1, 0)
+PYTHIA_OP(SH3ADD,    2, None,   Zba, 1, 0)
+PYTHIA_OP(ADD_UW,    2, None,   Zba, 1, 0)
+PYTHIA_OP(SH1ADD_UW, 2, None,   Zba, 1, 0)
+PYTHIA_OP(SH2ADD_UW, 2, None,   Zba, 1, 0)
+PYTHIA_OP(SH3ADD_UW, 2, None,   Zba, 1, 0)
+PYTHIA_OP(SLLI_UW,   1, Shamt6, Zba, 1, 0)
+
+// Zbb.
+PYTHIA_OP(ANDN,        2, None,   Zbb, 1, 0)
+PYTHIA_OP(ORN,         2, None,   Zbb, 1, 0)
+PYTHIA_OP(XNOR,        2, None,   Zbb, 1, 1)
+PYTHIA_OP(MAX,         2, None,   Zbb, 1, 1)
+PYTHIA_OP(MAXU,        2, None,   Zbb, 1, 1)
+PYTHIA_OP(MIN,         2, None,   Zbb, 1, 1)
+PYTHIA_OP(MINU,        2, None,   Zbb, 1, 1)
+PYTHIA_OP(ROL,         2, None,   Zbb, 1, 0)
+PYTHIA_OP(ROR,         2, None,   Zbb, 1, 0)
+PYTHIA_OP(ROLW,        2, None,   Zbb, 1, 0)
+PYTHIA_OP(RORW,        2, None,   Zbb, 1, 0)
+PYTHIA_OP(RORI,        1, Shamt6, Zbb, 1, 0)
+PYTHIA_OP(RORIW,       1, Shamt5, Zbb, 1, 0)
+PYTHIA_OP(CLZ,         1, None,   Zbb, 1, 0)
+PYTHIA_OP(CLZW,        1, None,   Zbb, 1, 0)
+PYTHIA_OP(CTZ,         1, None,   Zbb, 1, 0)
+PYTHIA_OP(CTZW,        1, None,   Zbb, 1, 0)
+PYTHIA_OP(CPOP,        1, None,   Zbb, 1, 0)
+PYTHIA_OP(CPOPW,       1, None,   Zbb, 1, 0)
+PYTHIA_OP(SEXT_B,      1, None,   Zbb, 1, 0)
+PYTHIA_OP(SEXT_H,      1, None,   Zbb, 1, 0)
+PYTHIA_OP(ZEXT_H_RV64, 1, None,   Zbb, 1, 0)
+PYTHIA_OP(ORC_B,       1, None,   Zbb, 1, 0)
+PYTHIA_OP(REV8_RV64,   1, None,   Zbb, 1, 0)
+
+// Zbs.
+PYTHIA_OP(BCLR,  2, None,   Zbs, 1, 0)
+PYTHIA_OP(BEXT,  2, None,   Zbs, 1, 0)
+PYTHIA_OP(BINV,  2, None,   Zbs, 1, 0)
+PYTHIA_OP(BSET,  2, None,   Zbs, 1, 0)
+PYTHIA_OP(BCLRI, 1, Shamt6, Zbs, 1, 0)
+PYTHIA_OP(BEXTI, 1, Shamt6, Zbs, 1, 0)
+PYTHIA_OP(BINVI, 1, Shamt6, Zbs, 1, 0)
+PYTHIA_OP(BSETI, 1, Shamt6, Zbs, 1, 0)
+
+// Zicond.
+PYTHIA_OP(CZERO_EQZ, 2, None, Zicond, 1, 0)
+PYTHIA_OP(CZERO_NEZ, 2, None, Zicond, 1, 0)
+
+#undef PYTHIA_OP

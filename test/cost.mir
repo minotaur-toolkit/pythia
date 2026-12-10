@@ -1,0 +1,148 @@
+# A replacement has to beat the cost of the instructions that actually die,
+# and may read values that stay alive.
+#
+# RUN: pythia %s -o - --show-rewrites --check-mir 2>%t.log | FileCheck %s
+# RUN: FileCheck %s --check-prefix=LOG --input-file=%t.log
+
+--- |
+  target triple = "riscv64"
+  define i64 @shared(i64 %a) { ret i64 %a }
+  define i64 @redundant_sext(i64 %a, i64 %b) { ret i64 %a }
+  define i64 @reuse_constant(i64 %a) { ret i64 %a }
+  define i64 @other_block(i64 %a) #0 { ret i64 %a }
+  define i64 @known_across_blocks(i64 %a) { ret i64 %a }
+  define i64 @across_call(i64 %a) #0 { ret i64 %a }
+  attributes #0 = { "target-features"="+zbb" }
+...
+---
+# (x & 255) & 15 is x & 15, but the inner AND has another user and stays, so
+# the single instruction that would die cannot be beaten.
+# CHECK-LABEL: name: shared
+# CHECK:      %1:gpr = ANDI %0, 255
+# CHECK-NEXT: %2:gpr = ANDI %1, 15
+# LOG-NOT: shared
+name: shared
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    %0:gpr = COPY $x10
+    %1:gpr = ANDI %0, 255
+    %2:gpr = ANDI %1, 15
+    $x10 = COPY %2
+    $x11 = COPY %1
+    PseudoRET implicit $x10, implicit $x11
+...
+---
+# The ADDW result is already sign-extended. It has another user, so it stays
+# alive, and the sext.w can simply read it.
+# CHECK-LABEL: name: redundant_sext
+# CHECK:      %2:gpr = ADDW %0, %1
+# CHECK-NEXT: $x10 = COPY %2
+# CHECK-NEXT: $x11 = COPY %2
+# LOG: redundant_sext: (ADDIW (ADDW %0 %1) 0) => %2  ; cost 1 -> 0, %2 = (ADDW %0 %1)
+name: redundant_sext
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10, $x11
+    %0:gpr = COPY $x10
+    %1:gpr = COPY $x11
+    %2:gpr = ADDW %0, %1
+    %3:gpr = ADDIW %2, 0
+    $x10 = COPY %3
+    $x11 = COPY %2
+    PseudoRET implicit $x10, implicit $x11
+...
+---
+# A register that already holds a constant is as good as an immediate.
+# CHECK-LABEL: name: reuse_constant
+# CHECK:      %1:gpr = LUI 16
+# CHECK-NEXT: %4:gpr = ADD %0, %1
+# CHECK-NEXT: $x10 = COPY %4
+# CHECK-NEXT: $x11 = COPY %1
+# LOG: reuse_constant: (ADDI (ADD (ADDI %0 1) 65536) -1) => (ADD %0 %1)  ; cost 3 -> 1, %1 = 65536
+name: reuse_constant
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    %0:gpr = COPY $x10
+    %1:gpr = LUI 16
+    %2:gpr = ADDI %0, 1
+    %3:gpr = ADD %2, %1
+    %4:gpr = ADDI %3, -1
+    $x10 = COPY %4
+    $x11 = COPY %1
+    PseudoRET implicit $x10, implicit $x11
+...
+---
+# Only instructions in the root's block count as saved: the shift in bb.0 may
+# run less often than the one in bb.1, so trading both for one zext.h in bb.1
+# is not a clear win and is not done.
+# CHECK-LABEL: name: other_block
+# CHECK:      %1:gpr = SLLI %0, 48
+# CHECK:      %2:gpr = SRLI %1, 48
+# LOG-NOT: other_block
+name: other_block
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    %0:gpr = COPY $x10
+    %1:gpr = SLLI %0, 48
+    PseudoBR %bb.1
+  bb.1:
+    %2:gpr = SRLI %1, 48
+    $x10 = COPY %2
+    PseudoRET implicit $x10
+...
+---
+# Instructions in other blocks still say what a value is: masking twice is
+# masking once, and the first mask is right there to be read.
+# CHECK-LABEL: name: known_across_blocks
+# CHECK:      %1:gpr = ANDI %0, 255
+# CHECK:      bb.1:
+# CHECK-NEXT: $x10 = COPY %1
+# LOG: known_across_blocks: (ANDI (ANDI %0 255) 2047) => %1  ; cost 1 -> 0, %1 = (ANDI %0 255)
+name: known_across_blocks
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    %0:gpr = COPY $x10
+    %1:gpr = ANDI %0, 255
+    PseudoBR %bb.1
+  bb.1:
+    %2:gpr = ANDI %1, 2047
+    $x10 = COPY %2
+    PseudoRET implicit $x10
+...
+---
+# Reading a value at the root must not keep it alive across a call: that
+# takes a callee-saved register, which costs more than the instruction saved.
+# Here the masked value %1 would let two instructions do the work of three,
+# but it was last needed before the call.
+# CHECK-LABEL: name: across_call
+# CHECK:      %3:gpr = LUI 1048560
+# CHECK-NEXT: %4:gpr = ADDI %3, 9
+# CHECK-NEXT: %5:gpr = AND %2, %4
+# LOG-NOT: across_call
+name: across_call
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10
+    %0:gpr = COPY $x10
+    %1:gpr = ANDI %0, -256
+    %2:gpr = ADDI %1, 9
+    ADJCALLSTACKDOWN 0, 0, implicit-def dead $x2, implicit $x2
+    PseudoCALL target-flags(riscv-call) @shared, csr_ilp32_lp64, implicit-def dead $x1, implicit-def $x2
+    ADJCALLSTACKUP 0, 0, implicit-def dead $x2, implicit $x2
+    %3:gpr = LUI 1048560
+    %4:gpr = ADDI %3, 9
+    %5:gpr = AND %2, %4
+    $x10 = COPY %5
+    $x11 = COPY %2
+    PseudoRET implicit $x10, implicit $x11
+...

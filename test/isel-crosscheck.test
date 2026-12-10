@@ -1,0 +1,11 @@
+# Pythia's hand-written instruction semantics must agree with LLVM's
+# instruction selector and constant folder. See utils/isel-crosscheck.py.
+
+# RUN: %python %pythia_src/utils/isel-crosscheck.py --llvm-bin %llvm_bin \
+# RUN:   --pythia %pythia_bin/pythia --ops-def %pythia_src/include/pythia/Ops.def \
+# RUN:   | FileCheck %s
+
+# CHECK: instructions checked: 83 of 84
+# CHECK-NEXT: not selected by any function: ORC_B
+# CHECK-NOT: MISMATCH
+# CHECK: PASS
